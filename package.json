@@ -13,6 +13,14 @@
     "LICENSE"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/howe8943-afk/magpie-workbuddy-warmup.git"
+  },
+  "homepage": "https://github.com/howe8943-afk/magpie-workbuddy-warmup#readme",
+  "bugs": {
+    "url": "https://github.com/howe8943-afk/magpie-workbuddy-warmup/issues"
+  },
   "keywords": [
     "magpie",
     "magpie-plugin",
