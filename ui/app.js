@@ -51,6 +51,9 @@
       banner_conn: "连接本地服务失败：{e}",
       banner_sent: "已发送 {n} 条预热请求",
       banner_partial: "成功 {ok} 条，失败 {fail} 条：{who} {err}",
+      banner_run_lost: "没拿到预热结果（本地服务重启过？），请看下面的发送记录",
+      banner_timeout: "等预热结果超时了，请看下面的发送记录",
+      sending_progress: "发送中 {done}/{total}…",
       line_idle: "空闲",
       line_running: "窗口进行中 · {t} 结束",
       line_used: " · 已用 {n}%",
@@ -100,6 +103,9 @@
       banner_conn: "Cannot reach the local service: {e}",
       banner_sent: "Sent {n} warmup request(s)",
       banner_partial: "{ok} ok, {fail} failed: {who} {err}",
+      banner_run_lost: "No result came back (did the local service restart?); check the recent sends below",
+      banner_timeout: "Timed out waiting for the result; check the recent sends below",
+      sending_progress: "Sending {done}/{total}…",
       line_idle: "Idle",
       line_running: "Window open · ends {t}",
       line_used: " · {n}% used",
@@ -146,13 +152,19 @@
   let bannerText = "";
   let bannerIsError = true;
   let busy = false;
+  let progress = null; // 手动预热进行中：{ done, total }
+  let refreshing = false; // 防止轮询叠在一起
   let pending = 0; // 正在保存的请求数
   let saveChain = Promise.resolve();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   async function api(path, opts = {}) {
+    const { timeoutMs = 15000, ...init } = opts;
+    // 任何请求都带超时：服务没应答时页面不能永远卡在「加载中 / 发送中」
     const res = await fetch(path, {
-      ...opts,
-      headers: { "content-type": "application/json", "x-workbuddy-warmup-token": TOKEN, ...(opts.headers || {}) },
+      ...init,
+      headers: { "content-type": "application/json", "x-workbuddy-warmup-token": TOKEN, ...(init.headers || {}) },
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -336,11 +348,12 @@
     renderRuns();
     el.enabled.checked = state.settings.enabled !== false;
     el.runNow.disabled = busy || (state.settings.accounts || []).length === 0 || (state.settings.models || []).length === 0;
-    el.runNow.textContent = busy ? t("sending") : t("run_now");
+    el.runNow.textContent = busy ? (progress ? t("sending_progress", { done: progress.done, total: progress.total }) : t("sending")) : t("run_now");
   }
 
   async function refresh() {
-    if (pending > 0) return;
+    if (pending > 0 || refreshing) return;
+    refreshing = true;
     try {
       const data = await api("/api/state");
       state = data;
@@ -348,6 +361,8 @@
       loadError = "";
     } catch (e) {
       loadError = String(e?.message || e);
+    } finally {
+      refreshing = false;
     }
     render();
   }
@@ -392,20 +407,46 @@
   async function runNow(account) {
     if (busy) return;
     busy = true;
+    progress = null;
     render();
     setBanner("");
     try {
-      const res = await api("/api/run", { method: "POST", body: JSON.stringify(account ? { account } : {}) });
-      const results = res.results || [];
-      const okCount = results.filter((r) => r.ok).length;
-      const fail = results.filter((r) => !r.ok);
-      if (!fail.length) setBanner(t("banner_sent", { n: okCount }), false);
-      else setBanner(t("banner_partial", { ok: okCount, fail: fail.length, who: fail[0].account, err: fail[0].error || fail[0].status || "" }), true);
+      // 服务端在后台发送，这里立刻拿到 id；之后轮询状态看进度，直到出结果
+      const started = await api("/api/run", { method: "POST", body: JSON.stringify(account ? { account } : {}) });
+      const id = started.id;
+      const deadline = Date.now() + 10 * 60_000;
+      let finished = null;
+      while (Date.now() < deadline) {
+        await sleep(800);
+        const data = await api("/api/state");
+        state = data;
+        confirmed = data.settings;
+        loadError = "";
+        const st = data.status || {};
+        if (st.manual && st.manual.id === id) {
+          progress = { done: st.manual.done, total: st.manual.total };
+          render();
+          continue;
+        }
+        if (st.lastManual && st.lastManual.id === id) { finished = st.lastManual; break; }
+        if (!st.manual) break; // 服务重启过，这次的结果丢了
+      }
+      if (finished) {
+        const results = finished.results || [];
+        const okCount = results.filter((r) => r.ok).length;
+        const fail = results.filter((r) => !r.ok);
+        if (!fail.length) setBanner(t("banner_sent", { n: okCount }), false);
+        else setBanner(t("banner_partial", { ok: okCount, fail: fail.length, who: fail[0].account, err: fail[0].error || fail[0].status || "" }), true);
+      } else {
+        setBanner(t(Date.now() >= deadline ? "banner_timeout" : "banner_run_lost"), true);
+      }
     } catch (e) {
-      setBanner(e.message, true);
+      setBanner(String(e?.message || e), true);
     } finally {
       busy = false;
+      progress = null;
       await refresh();
+      render();
     }
   }
 

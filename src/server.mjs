@@ -158,8 +158,9 @@ export async function startService({ port, dir, scheduler, uiDir }) {
       if (method === "POST" && path === "/api/run") {
         const body = await readBody(req);
         const account = typeof body.account === "string" && body.account.trim() ? body.account.trim() : null;
-        const results = await scheduler.runNow(account ? { accounts: [account] } : {});
-        return json({ ok: results.every((r) => r.ok), results }, 200, origin);
+        // 发送在后台跑，这里立刻返回 id；页面轮询 /api/state 看进度和结果
+        const started = scheduler.startManualRun(account ? { accounts: [account] } : {});
+        return json({ ok: true, started: true, ...started }, 200, origin);
       }
       return json({ error: "接口不存在" }, 404, origin);
     } catch (e) {
@@ -207,6 +208,9 @@ export async function startService({ port, dir, scheduler, uiDir }) {
   server = Bun.serve({
     hostname: "127.0.0.1",
     port,
+    // Bun.serve 默认空闲 10 秒就断连接：任何慢一点的接口都会让页面 fetch 永远挂着。
+    // 接口本身都很快（手动预热已改成后台跑），这里放大只是兜底。
+    idleTimeout: 120,
     fetch: handler,
     error(e) {
       return new Response(`internal error: ${String(e?.message || e).slice(0, 200)}`, {

@@ -47,6 +47,9 @@ export class Scheduler {
     this.lastError = null;
     this.quotas = { at: 0, entries: [] };
     this.lastRefresh = new Map(); // account -> ms
+    this.manualRun = null; // 手动预热进行中（后台跑，HTTP 不等它）
+    this.lastManual = null; // 最近一次手动预热的结果
+    this.manualSeq = 0;
   }
 
   async load() {
@@ -143,6 +146,7 @@ export class Scheduler {
 
   async tick() {
     if (!this.running || this.busy) return;
+    if (this.manualRun) return; // 手动预热在跑：这一轮不掺和，免得同一账号连发两条
     this.busy = true;
     try {
       const now = this.now();
@@ -189,7 +193,7 @@ export class Scheduler {
 
       // 4) 发送（同一轮隔 2 秒）
       for (let i = 0; i < sends.length; i++) {
-        if (!this.running) break;
+        if (!this.running || this.manualRun) break;
         if (i > 0) await sleep(SEND_GAP_MS);
         await this.sendOne(sends[i]);
       }
@@ -279,46 +283,66 @@ export class Scheduler {
 
   /**
    * 立即预热：给指定账号（默认勾选的账号）× 勾选的模型各发一条。
+   * 在后台跑：一条请求几秒，多个账号加起来几十秒，HTTP 请求不能一直等
+   * （Bun.serve 默认 10 秒空闲就断，页面会卡在「发送中」）。
+   * 这里立刻返回 id，页面轮询 /api/state 的 status.manual / status.lastManual 看进度和结果。
    * 窗口正在计时的账号只发、不改计划（免得把「等窗口结束再发」的那次取消掉）。
    * @param {object} [opts]
    * @param {string[]} [opts.accounts] 只给这些账号发（单个账号行上的「立即」按钮用）
+   * @returns {{id: string, total: number}}
    */
-  async runNow({ accounts } = {}) {
-    await this.readQuotas();
-    const now = this.now();
-    const results = [];
+  startManualRun({ accounts } = {}) {
+    if (this.manualRun) throw new Error("正在预热中，请稍候");
     const s = this.state.settings;
     if (!s.models.length) throw new Error("还没有勾选模型");
     const accs = Array.isArray(accounts) && accounts.length ? [...new Set(accounts.map((a) => String(a ?? "").trim()).filter(Boolean))] : s.accounts;
     const keys = [];
     for (const account of accs) for (const model of s.models) keys.push({ account, model, key: keyOf(account, model) });
     if (!keys.length) throw new Error("还没有勾选账号");
+    const job = { id: `${this.now()}-${++this.manualSeq}`, startedAt: iso(this.now()), finishedAt: null, total: keys.length, done: 0, results: [] };
+    this.manualRun = job;
+    this.manualJob(keys, job)
+      .catch((e) => this.log("手动预热出错", String(e?.message || e)))
+      .finally(() => {
+        job.finishedAt = iso(this.now());
+        this.lastManual = job;
+        this.manualRun = null;
+        this.saveIfDirty().catch(() => {});
+      });
+    return { id: job.id, total: job.total };
+  }
+
+  async manualJob(keys, job) {
+    await this.readQuotas();
+    const now = this.now();
     for (let i = 0; i < keys.length; i++) {
+      if (!this.running) break;
       const k = keys[i];
       if (i > 0) await sleep(SEND_GAP_MS);
       const card = matchWindow(this.windowsOf(k.account), k.model);
       const running = !!(card && card.resetsAt !== null && card.resetsAt > now);
+      let r;
       if (running) {
-        const r = await sendWarmup(this.base, { id: k.key, account: k.account, model: `${PROVIDER}/${k.model}` });
+        const res = await sendWarmup(this.base, { id: k.key, account: k.account, model: `${PROVIDER}/${k.model}` });
         this.appendRun({
           at: iso(this.now()),
           account: k.account,
           model: k.model,
-          ok: !!r.ok,
-          status: r.status ?? null,
-          error: r.ok ? null : r.error,
-          ms: r.ms ?? null,
+          ok: !!res.ok,
+          status: res.status ?? null,
+          error: res.ok ? null : res.error,
+          ms: res.ms ?? null,
           note: "manual-running",
         });
         this.dirty = true;
-        results.push({ account: k.account, model: k.model, ok: !!r.ok, status: r.status ?? null, error: r.ok ? null : r.error, note: "running" });
+        r = { account: k.account, model: k.model, ok: !!res.ok, status: res.status ?? null, error: res.ok ? null : res.error, note: "running" };
       } else {
-        const r = await this.sendOne(k);
-        results.push({ account: k.account, model: k.model, ok: !!r.ok, status: r.status ?? null, error: r.ok ? null : r.error });
+        const res = await this.sendOne(k);
+        r = { account: k.account, model: k.model, ok: !!res.ok, status: res.status ?? null, error: res.ok ? null : res.error };
       }
+      job.results.push(r);
+      job.done++;
     }
-    await this.saveIfDirty();
-    return results;
   }
 
   snapshot() {
@@ -372,6 +396,11 @@ export class Scheduler {
       status: {
         running: this.running,
         busy: this.busy,
+        // 手动预热：进行中的进度 / 最近一次的结果（页面按 id 对）
+        manual: this.manualRun ? { id: this.manualRun.id, done: this.manualRun.done, total: this.manualRun.total } : null,
+        lastManual: this.lastManual
+          ? { id: this.lastManual.id, startedAt: this.lastManual.startedAt, finishedAt: this.lastManual.finishedAt, results: this.lastManual.results }
+          : null,
         enabled: s.enabled !== false,
         lastTickAt: this.lastTickAt,
         lastError: this.lastError,

@@ -19,6 +19,7 @@ const gw = {
   requests: [],
   refreshes: [],
   mode: "ok",
+  delayMs: 0, // 让 /v1/chat/completions 慢一点，模拟真实网络
   onRefresh: null,
 };
 
@@ -41,6 +42,7 @@ const gatewayFetch = async (req) => {
     return Response.json({ ok: true });
   }
   if (url.pathname === "/v1/chat/completions") {
+    if (gw.delayMs) await Bun.sleep(gw.delayMs);
     const body = await req.json();
     gw.requests.push({
       account: req.headers.get("x-magpie-account"),
@@ -75,6 +77,16 @@ async function api(path, opts = {}) {
 
 function lineOf(state, user, model = DS) {
   return state.accounts.find((a) => a.user === user)?.lines.find((l) => l.model === model);
+}
+
+/** 等后台的手动预热跑完，返回它的结果（scheduler.lastManual） */
+async function waitManual(id, timeoutMs = 8000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    if (scheduler.lastManual && scheduler.lastManual.id === id) return scheduler.lastManual;
+    await Bun.sleep(10);
+  }
+  throw new Error(`manual run ${id} did not finish in ${timeoutMs} ms`);
 }
 
 beforeAll(async () => {
@@ -366,7 +378,11 @@ describe("手动预热与账号勾选", () => {
     const res = await api("/api/run", { method: "POST", body: "{}" });
     expect(res.status).toBe(200);
     expect(res.data.ok).toBe(true);
-    expect(res.data.results.length).toBe(2);
+    expect(res.data.started).toBe(true);
+    expect(res.data.total).toBe(2);
+    const done = await waitManual(res.data.id);
+    expect(done.results.length).toBe(2);
+    expect(done.results.every((r) => r.ok)).toBe(true);
     expect(gw.requests.length).toBe(before + 2);
     expect(gw.requests.slice(-2).map((r) => r.account)).toEqual(["acct-a", "acct-b"]);
     expect(scheduler.state.marks[`acct-a|${DS}`].status).toBe("done");
@@ -382,11 +398,46 @@ describe("手动预热与账号勾选", () => {
     const before = gw.requests.length;
     const res = await api("/api/run", { method: "POST", body: "{}" });
     expect(res.status).toBe(200);
-    expect(res.data.results[0].note).toBe("running");
+    const done = await waitManual(res.data.id);
+    expect(done.results[0].note).toBe("running");
     expect(gw.requests.length).toBe(before + 1);
     expect(scheduler.state.marks[key]).toEqual(beforeMarks);
     const { data } = await api("/api/state");
     expect(data.runs[0].note).toBe("manual-running");
+  });
+
+  test("立即预热在后台跑：HTTP 立刻返回进度可查，进行中再点返回 400", async () => {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ accounts: ["acct-a", "acct-b"], models: [DS] }) });
+    const savedA = gw.windows["acct-a"];
+    gw.windows["acct-a"] = [];
+    gw.windows["acct-b"] = [];
+    gw.delayMs = 500;
+    const before = gw.requests.length;
+    try {
+      const t0 = Date.now();
+      const res = await api("/api/run", { method: "POST", body: "{}" });
+      const elapsed = Date.now() - t0;
+      expect(res.status).toBe(200);
+      expect(res.data.started).toBe(true);
+      expect(elapsed).toBeLessThan(400); // 不等发送完就返回
+      const mid = await api("/api/state");
+      expect(mid.data.status.manual?.id).toBe(res.data.id);
+      expect(mid.data.status.manual?.total).toBe(2);
+      const again = await api("/api/run", { method: "POST", body: "{}" });
+      expect(again.status).toBe(400);
+      expect(again.data.error).toContain("正在预热中");
+      const done = await waitManual(res.data.id, 10000);
+      expect(done.results.length).toBe(2);
+      expect(gw.requests.length).toBe(before + 2);
+      const after = await api("/api/state");
+      expect(after.data.status.manual).toBe(null);
+      expect(after.data.status.lastManual.id).toBe(res.data.id);
+      expect(after.data.status.lastManual.results.length).toBe(2);
+    } finally {
+      gw.delayMs = 0;
+      gw.windows["acct-a"] = savedA; // 后面的「多模型」测试要用这个正在计时的窗口
+      await scheduler.readQuotas();
+    }
   });
 
   test("多模型：勾选两个模型后每个账号各两行", async () => {
@@ -438,8 +489,9 @@ describe("暂停、单账号与改时间", () => {
     const before = gw.requests.length;
     const res = await api("/api/run", { method: "POST", body: JSON.stringify({ account: "acct-b" }) });
     expect(res.status).toBe(200);
-    expect(res.data.results.length).toBe(1);
-    expect(res.data.results[0].account).toBe("acct-b");
+    const done = await waitManual(res.data.id);
+    expect(done.results.length).toBe(1);
+    expect(done.results[0].account).toBe("acct-b");
     expect(gw.requests.length).toBe(before + 1);
     expect(gw.requests[gw.requests.length - 1].account).toBe("acct-b");
   });

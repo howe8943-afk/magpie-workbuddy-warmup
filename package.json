@@ -1,6 +1,6 @@
 {
   "name": "magpie-workbuddy-warmup",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "WorkBuddy 免费模型 token 窗口自动预热：每天在你选的时间（本机时间）给勾选的账号发一条最小请求，把免费窗口开起来。",
   "type": "module",
   "main": "./index.mjs",
