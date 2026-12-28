@@ -364,7 +364,8 @@
     } finally {
       refreshing = false;
     }
-    render();
+    // 画的时候出错不能让轮询停掉：下一轮照常刷新
+    try { render(); } catch { /* 保持上一帧 */ }
   }
 
   // 改动设置：先本地乐观更新（打勾立刻有反应），再按顺序存到服务端
@@ -374,6 +375,8 @@
     state.settings = { ...state.settings, ...patchFn(base) };
     render();
     pending++;
+    // 整段包在 try/finally 里：任何一步出错都不能让 saveChain 变成 rejected
+    // （那样后面的保存和 pending-- 全被跳过，pending 永远大于 0，页面再也不刷新）
     saveChain = saveChain.then(async () => {
       try {
         const patch = patchFn(confirmed || base);
@@ -384,10 +387,13 @@
       } catch (e) {
         if (state) state.settings = confirmed || state.settings;
         showSaved(e.message, true);
+      } finally {
+        pending--;
       }
-      pending--;
-      if (pending === 0) await refresh();
-      else render();
+      try {
+        if (pending === 0) await refresh();
+        else render();
+      } catch { /* 忽略：下一轮轮询会补上 */ }
     });
   }
 
@@ -470,5 +476,12 @@
   el.runNow.addEventListener("click", () => runNow(null));
 
   refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 10000);
+  // 不按 document.hidden 停轮询：WebView2 把窗口藏起来再显示后，隐藏的页面
+  // 里 visibilityState 有可能回不到 visible，按它停就再也不刷新了（页面看着
+  // 像卡死）。藏起来时浏览器自己会把定时器降频，代价可以忽略。
+  setInterval(() => { refresh(); }, 10000);
+  // 回到这个页面 / 窗口重新拿到焦点时立刻刷一次，不等下一轮
+  document.addEventListener("visibilitychange", () => { refresh(); });
+  window.addEventListener("focus", () => { refresh(); });
+  window.addEventListener("pageshow", () => { refresh(); });
 })();

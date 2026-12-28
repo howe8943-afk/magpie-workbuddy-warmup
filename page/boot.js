@@ -24,8 +24,15 @@
   let lang = "";
   let wall = false;
 
+  // 等 bridge 的答复最多等这么久：答复丢了（父页面没回消息、桥没起来）
+  // 不能一直停在转圈上，到点就用默认值直接跳。
+  const bridgeWait = (p, ms) => {
+    if (!p || typeof p.then !== "function") return Promise.resolve(p);
+    return Promise.race([p.catch(() => undefined), new Promise((r) => setTimeout(() => r(undefined), ms))]);
+  };
+
   try {
-    const t = await window.magpie?.ready; // { dark, lang, tokens, wall }
+    const t = await bridgeWait(window.magpie?.ready, 2500); // { dark, lang, tokens, wall }
     if (t) {
       if (typeof t.dark === "boolean") theme = t.dark ? "dark" : "light";
       if (t.tokens && typeof t.tokens === "object") tokens = t.tokens;
@@ -50,7 +57,7 @@
     if (typeof s === "string" && /^https?:\/\//.test(s)) service = s;
   } catch { /* 旧版 magpie 没有 service */ }
   try {
-    const o = await window.magpie?.options?.get?.();
+    const o = await bridgeWait(window.magpie?.options?.get?.(), 2000);
     if (o && Number.isFinite(Number(o.port)) && Number(o.port) > 0) port = Number(o.port);
   } catch { /* 没有 options 就用默认端口 */ }
 

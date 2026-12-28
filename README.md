@@ -76,6 +76,8 @@ magpie plugin add ./magpie-workbuddy-warmup
 - **估算窗口每天会晚几秒**：`(est.)` 卡片的 `resetsAt` 是本地账本估算的，插件等它结束后 5 秒才开下一个窗口，所以每天会比前一天晚约 5 秒（长期跑会慢慢后移）。想重新对齐：在页面上把时间删掉再加一次（或改一下时间），插件就会跳过当前窗口、等下一个时间点准时发。
 - **kimi 不一定在模型列表里**：勾选 `kimi-k3.2-flash` 后以发送记录为准；失败会显示错误并按 `retrySeconds` 重试，可以取消勾选。
 - 窗口名按 `<model> tokens (est.)` / `<model> tokens` 匹配（`deepseek-v4.1-flash-sg` 映射到 `deepseek-v4.1-flash` 的窗口）。WorkBuddy 改了卡片名的话需要改 `src/rules.mjs` 的 `windowBaseOf`。
+- **页面刷新**：页面每 10 秒向本地服务取一次状态，不按 `document.hidden` 停（magpie 窗口藏起来再显示后，隐藏页面的可见性状态有可能回不到 visible，按它停就再也不刷新了）；回到页面或窗口重新获得焦点时立刻再取一次。状态行的「上次检查」是调度器最近一次 tick 的时间。
+- **安装到占位版本**：npm 新包发布后有几分钟是暂存发布，`latest` 会短暂指向没有入口文件的占位版本 `0.0.0-stage`，这时安装会报 “isn't an OpenCode or magpie plugin … no main or exports … no index file”。等 `npm view magpie-workbuddy-warmup version` 显示正式版本号后再装即可。
 
 ## English
 

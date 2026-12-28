@@ -149,6 +149,8 @@ export async function startService({ port, dir, scheduler, uiDir }) {
     const method = req.method;
     try {
       if (method === "GET" && path === "/api/state") {
+        // 记下页面最后一次来拿状态的时间，方便判断页面是不是还在轮询
+        scheduler.lastPollAt = Date.now();
         return json(scheduler.snapshot(), 200, origin);
       }
       if (method === "PUT" && path === "/api/settings") {

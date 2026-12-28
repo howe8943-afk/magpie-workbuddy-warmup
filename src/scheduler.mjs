@@ -44,6 +44,7 @@ export class Scheduler {
     this.busy = false;
     this.dirty = false;
     this.lastTickAt = null;
+    this.lastPollAt = null; // 页面最后一次来拿 /api/state 的时间（server 记）
     this.lastError = null;
     this.quotas = { at: 0, entries: [] };
     this.lastRefresh = new Map(); // account -> ms
@@ -403,6 +404,7 @@ export class Scheduler {
           : null,
         enabled: s.enabled !== false,
         lastTickAt: this.lastTickAt,
+        lastPollAt: this.lastPollAt ? new Date(this.lastPollAt).toISOString() : null,
         lastError: this.lastError,
         nextSlotAt: next ? new Date(next).toISOString() : null,
         slot: slot ? slot.id : null,
