@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WorkBuddy 预热</title>
+<style>
+  :root { color-scheme: light dark; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: #f6f7f9; color: #1f2328;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #17181a; color: #e6e8eb; }
+  }
+  #said { max-width: 420px; padding: 0 24px; text-align: center; }
+  #said p { margin: 0 0 12px; }
+  #said button {
+    font: inherit; padding: 6px 16px; border-radius: 6px; cursor: pointer;
+    border: 1px solid currentColor; background: transparent; color: inherit;
+  }
+  .spinner {
+    width: 18px; height: 18px; margin: 0 auto 12px; border-radius: 50%;
+    border: 2px solid currentColor; border-top-color: transparent;
+    animation: spin 0.9s linear infinite; opacity: 0.6;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div id="said" role="status" aria-live="polite">
+  <div class="spinner" aria-hidden="true"></div>
+  <p>正在连接本机的 WorkBuddy 预热服务…</p>
+</div>
+<script src="boot.js"></script>
+</body>
+</html>

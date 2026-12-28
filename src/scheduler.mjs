@@ -1,0 +1,335 @@
+// 调度器：每 30 秒醒一次，看有没有到点的每日时间点 / 到期的发送；
+// 到点时先刷新相关账号的额度卡片，再决定「现在发」还是「等当前窗口结束」。
+// 规则都在 rules.mjs，这里只管 IO、定时和状态。
+
+import {
+  PROVIDER,
+  MODELS,
+  newMarks,
+  keyOf,
+  stepKey,
+  applyResult,
+  matchWindow,
+  latestSlot,
+  nextSlot,
+  parseTime,
+  parseTimes,
+  fmtHM,
+  fmtHMS,
+  iso,
+} from "./rules.mjs";
+import { fetchQuotas, refreshQuotaCard, sendWarmup } from "./gateway.mjs";
+import { loadState, saveState } from "./store.mjs";
+
+const REFRESH_MIN_MS = 30_000; // 网关对同一张卡片的刷新限频
+const TICK_MS = 30_000;
+const SEND_GAP_MS = 2000; // 同一轮多个账号之间隔 2 秒
+const RUNS_KEEP = 100;
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, Math.max(0, ms)));
+}
+
+export class Scheduler {
+  constructor({ dir, base, now = () => Date.now(), log = (...a) => console.log("[workbuddy-warmup]", ...a), tickMs = TICK_MS }) {
+    this.dir = dir;
+    this.base = base;
+    this.now = now;
+    this.log = log;
+    this.tickMs = tickMs;
+    this.state = null;
+    this.timer = null;
+    this.running = false;
+    this.busy = false;
+    this.dirty = false;
+    this.lastTickAt = null;
+    this.lastError = null;
+    this.quotas = { at: 0, entries: [] };
+    this.lastRefresh = new Map(); // account -> ms
+  }
+
+  async load() {
+    this.state = await loadState(this.dir);
+  }
+
+  async save() {
+    await saveState(this.dir, this.state);
+    this.dirty = false;
+  }
+
+  async saveIfDirty() {
+    if (this.dirty) await this.save().catch((e) => this.log("保存状态失败", String(e?.message || e)));
+  }
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    // 先读一次额度，页面刚打开时账号列表就有东西
+    this.readQuotas().catch(() => {});
+    this.arm(1000);
+  }
+
+  stop() {
+    this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  arm(ms) {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    if (!this.running) return;
+    this.timer = setTimeout(() => {
+      this.tick()
+        .catch((e) => {
+          this.lastError = String(e?.message || e);
+          this.log("tick 出错", this.lastError);
+        })
+        .finally(() => this.arm(this.tickMs));
+    }, Math.max(200, ms));
+  }
+
+  /** 立即跑一次（不等定时器） */
+  kick() {
+    if (!this.running || this.busy) return;
+    this.arm(300);
+  }
+
+  keys() {
+    const s = this.state.settings;
+    const out = [];
+    for (const account of s.accounts) {
+      for (const model of s.models) out.push({ account, model, key: keyOf(account, model) });
+    }
+    return out;
+  }
+
+  marksOf(key) {
+    return { ...newMarks(), ...(this.state.marks[key] || {}) };
+  }
+
+  windowsOf(account) {
+    const entry = this.quotas.entries.find((e) => e.provider === PROVIDER && e.user.toLowerCase() === account.toLowerCase());
+    return entry ? entry.windows : [];
+  }
+
+  async readQuotas() {
+    try {
+      this.quotas = { at: this.now(), entries: await fetchQuotas(this.base) };
+      this.lastError = null;
+    } catch (e) {
+      this.lastError = `读额度失败：${String(e?.message || e)}`;
+    }
+  }
+
+  async tick() {
+    if (!this.running || this.busy) return;
+    this.busy = true;
+    try {
+      const now = this.now();
+      this.lastTickAt = new Date(now).toISOString();
+      const s = this.state.settings;
+      const slot = latestSlot(s.times, now);
+      const next = nextSlot(s.times, now);
+      const keys = this.keys();
+
+      // 1) 需要刷新卡片的账号：新时间点到了、或某个 key 的发送时间在 90 秒内
+      const refresh = new Set();
+      for (const k of keys) {
+        const m = this.marksOf(k.key);
+        if (slot && m.slot !== slot.id) refresh.add(k.account);
+        else if (m.dueAt && parseTime(m.dueAt) - now <= 90_000) refresh.add(k.account);
+      }
+      for (const account of refresh) {
+        if (now - (this.lastRefresh.get(account) ?? 0) < REFRESH_MIN_MS) continue;
+        this.lastRefresh.set(account, now);
+        await refreshQuotaCard(this.base, PROVIDER, account).catch((e) => {
+          this.log(`刷新 ${account} 额度失败：${String(e?.message || e).slice(0, 120)}`);
+        });
+      }
+
+      // 2) 读额度
+      await this.readQuotas();
+
+      // 3) 逐个账号+模型评估
+      const sends = [];
+      for (const k of keys) {
+        const marks = this.marksOf(k.key);
+        const step = stepKey({ model: k.model, marks, windows: this.windowsOf(k.account), now, slot, next, settings: s });
+        if (JSON.stringify(step.marks) !== JSON.stringify(marks)) {
+          this.state.marks[k.key] = step.marks;
+          this.dirty = true;
+        }
+        if (step.send) sends.push(k);
+      }
+
+      // 4) 发送（同一轮隔 2 秒）
+      for (let i = 0; i < sends.length; i++) {
+        if (!this.running) break;
+        if (i > 0) await sleep(SEND_GAP_MS);
+        await this.sendOne(sends[i]);
+      }
+
+      await this.saveIfDirty();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async sendOne(k) {
+    const marks = this.marksOf(k.key);
+    const result = await sendWarmup(this.base, { id: k.key, account: k.account, model: `${PROVIDER}/${k.model}` });
+    const now = this.now();
+    const next = applyResult({ marks, result, now, settings: this.state.settings });
+    this.state.marks[k.key] = next;
+    this.appendRun({
+      at: iso(now),
+      account: k.account,
+      model: k.model,
+      ok: !!result.ok,
+      status: result.status ?? null,
+      error: result.ok ? null : result.error,
+      ms: result.ms ?? null,
+    });
+    this.dirty = true;
+    await this.saveIfDirty();
+    this.log(`预热 ${k.account} ${k.model} → ${result.ok ? "成功" : `失败 ${result.status ?? ""} ${result.error ?? ""}`}`);
+    return result;
+  }
+
+  appendRun(entry) {
+    this.state.runs.push(entry);
+    if (this.state.runs.length > RUNS_KEEP) this.state.runs = this.state.runs.slice(-RUNS_KEEP);
+    this.dirty = true;
+  }
+
+  // -------------------------------------------------------------------------
+  // 对外操作（服务 API 用）
+  // -------------------------------------------------------------------------
+
+  updateSettings(patch) {
+    const s = { ...this.state.settings };
+    if (patch.times !== undefined) s.times = parseTimes(patch.times);
+    if (patch.models !== undefined) {
+      if (!Array.isArray(patch.models)) throw new Error("models 应为数组");
+      const ids = new Set(MODELS.map((m) => m.id));
+      for (const m of patch.models) if (!ids.has(m)) throw new Error(`不支持的模型：${m}`);
+      s.models = [...new Set(patch.models)];
+    }
+    if (patch.accounts !== undefined) {
+      if (!Array.isArray(patch.accounts)) throw new Error("accounts 应为数组");
+      s.accounts = [...new Set(patch.accounts.map((a) => String(a ?? "").trim()).filter(Boolean))];
+      for (const a of s.accounts) if (a.length > 128) throw new Error("账号名太长");
+    }
+    const ints = {
+      resetGraceSeconds: [0, 3600],
+      refusedGraceSeconds: [0, 3600],
+      maxTries: [1, 10],
+      retrySeconds: [5, 86400],
+    };
+    for (const [k, [min, max]] of Object.entries(ints)) {
+      if (patch[k] === undefined) continue;
+      const n = Number(patch[k]);
+      if (!Number.isFinite(n) || n < min || n > max) throw new Error(`${k} 应在 ${min}–${max} 之间`);
+      s[k] = Math.round(n);
+    }
+    this.state.settings = s;
+    this.dirty = true;
+    this.kick();
+    return s;
+  }
+
+  /**
+   * 立即预热：给勾选的每个账号 × 模型各发一条。
+   * 窗口正在计时的账号只发、不改计划（免得把「等窗口结束再发」的那次取消掉）。
+   */
+  async runNow() {
+    await this.readQuotas();
+    const now = this.now();
+    const results = [];
+    const keys = this.keys();
+    if (!keys.length) throw new Error("还没有勾选账号或模型");
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (i > 0) await sleep(SEND_GAP_MS);
+      const card = matchWindow(this.windowsOf(k.account), k.model);
+      const running = !!(card && card.resetsAt !== null && card.resetsAt > now);
+      if (running) {
+        const r = await sendWarmup(this.base, { id: k.key, account: k.account, model: `${PROVIDER}/${k.model}` });
+        this.appendRun({
+          at: iso(this.now()),
+          account: k.account,
+          model: k.model,
+          ok: !!r.ok,
+          status: r.status ?? null,
+          error: r.ok ? null : r.error,
+          ms: r.ms ?? null,
+          note: "窗口进行中（手动）",
+        });
+        this.dirty = true;
+        results.push({ account: k.account, model: k.model, ok: !!r.ok, status: r.status ?? null, error: r.ok ? null : r.error, note: "窗口进行中，仅发送" });
+      } else {
+        const r = await this.sendOne(k);
+        results.push({ account: k.account, model: k.model, ok: !!r.ok, status: r.status ?? null, error: r.ok ? null : r.error });
+      }
+    }
+    await this.saveIfDirty();
+    return results;
+  }
+
+  snapshot() {
+    const now = this.now();
+    const s = this.state.settings;
+    const slot = latestSlot(s.times, now);
+    const next = nextSlot(s.times, now);
+    const quotaAccounts = this.quotas.entries.filter((e) => e.provider === PROVIDER).map((e) => e.user);
+    const all = [...new Set([...quotaAccounts, ...s.accounts])].sort((a, b) => a.localeCompare(b));
+    const accounts = all.map((user) => {
+      const windows = this.windowsOf(user);
+      const lines = s.models.map((model) => {
+        const marks = this.marksOf(keyOf(user, model));
+        const card = matchWindow(windows, model);
+        const running = !!(card && card.resetsAt !== null && card.resetsAt > now);
+        let text;
+        if (running && card.refused) text = `已用尽 · ${fmtHM(card.resetsAt, now)} 重置`;
+        else if (running) {
+          text = `窗口进行中 · ${fmtHM(card.resetsAt, now)} 结束`;
+          if (card.used !== null) text += ` · 已用 ${Math.round(card.used)}%`;
+        } else text = "空闲";
+        let plan = "";
+        if (marks.dueAt) plan = `将在 ${fmtHMS(marks.dueAt, now)} 预热`;
+        else if (marks.status === "done" && marks.doneAt) plan = `已预热 ${fmtHM(marks.doneAt, now)}`;
+        else if (marks.status === "failed") plan = `上次失败：${marks.error || "未知错误"}`;
+        else if (next) plan = `下次 ${fmtHM(next, now)}`;
+        return {
+          model,
+          text,
+          plan,
+          running,
+          refused: !!card?.refused,
+          resetsAt: card?.resetsAt ?? null,
+          dueAt: marks.dueAt,
+          status: marks.status,
+        };
+      });
+      return { user, checked: s.accounts.includes(user), lines };
+    });
+    return {
+      now: new Date(now).toISOString(),
+      settings: s,
+      models: MODELS,
+      accounts,
+      runs: this.state.runs.slice(-40).reverse(),
+      status: {
+        running: this.running,
+        busy: this.busy,
+        lastTickAt: this.lastTickAt,
+        lastError: this.lastError,
+        nextSlotAt: next ? new Date(next).toISOString() : null,
+        slot: slot ? slot.id : null,
+        quotasAt: this.quotas.at ? new Date(this.quotas.at).toISOString() : null,
+        gateway: this.base,
+      },
+    };
+  }
+}

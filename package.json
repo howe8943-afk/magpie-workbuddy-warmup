@@ -1,0 +1,51 @@
+{
+  "name": "magpie-workbuddy-warmup",
+  "version": "0.2.0",
+  "description": "WorkBuddy 免费模型 token 窗口自动预热：每天在你选的时间（本机时间）给勾选的账号发一条最小请求，把免费窗口开起来。",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "src",
+    "page",
+    "ui",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "workbuddy",
+    "warmup",
+    "window-warmup"
+  ],
+  "engines": {
+    "magpie": ">=0.1.1340",
+    "bun": ">=1.4.2"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "page": {
+      "title": "WorkBuddy Warmup",
+      "titles": {
+        "zh": "WorkBuddy 预热",
+        "zh-TW": "WorkBuddy 預熱"
+      },
+      "file": "page/index.html",
+      "service": {
+        "port": 3493,
+        "option": "port"
+      },
+      "icon": "page/icon.svg"
+    },
+    "options": {
+      "port": 3493
+    },
+    "permissions": [],
+    "icon": "page/icon.svg"
+  }
+}
