@@ -9,11 +9,12 @@ WorkBuddy 的免费窗口（deepseek-v4.1-flash 约 50M / 24 小时，kimi-k3.2-
 ## 安装
 
 ```bash
-magpie plugin add ./magpie-workbuddy-warmup      # 本地目录
-# 或发布之后：
-magpie plugin add github:<你的用户名>/magpie-workbuddy-warmup
-magpie plugin add magpie-workbuddy-warmup
+magpie plugin add github:howe8943-afk/magpie-workbuddy-warmup
+# 本地目录：
+magpie plugin add ./magpie-workbuddy-warmup
 ```
+
+也可以在 magpie 的 **Plugins → Discover** 里搜 `WorkBuddy Warmup`（仓库打了 `magpie-plugin` topic，会出现在 Unofficial 下）。
 
 装好后侧边栏 **Plugins → WorkBuddy Warmup** 打开页面。服务由 magpie 插件宿主在启动时拉起（`magpie.page.service`），不需要一直开着页面。
 
