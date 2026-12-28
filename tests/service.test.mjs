@@ -208,7 +208,7 @@ describe("每日时间点流程", () => {
     expect(data.runs[0]).toMatchObject({ ok: true, status: 200, account: "acct-a", model: DS });
     // 状态已落盘
     const saved = JSON.parse(await readFile(join(dir, "state.json"), "utf8"));
-    expect(saved.version).toBe(2);
+    expect(saved.version).toBe(3);
     expect(saved.settings.accounts).toEqual(["acct-a"]);
     expect(saved.marks[keyA].status).toBe("done");
   });
@@ -219,7 +219,7 @@ describe("每日时间点流程", () => {
     expect(gw.requests.length).toBe(1);
   });
 
-  test("第二天到点、窗口还在计时 → 等窗口结束后 30 秒再发", async () => {
+  test("第二天到点、窗口还在计时 → 等窗口结束后 5 秒再发", async () => {
     const R = L(2026, 12, 30, 10, 0, 0);
     gw.windows["acct-a"] = [{ name: `${DS} tokens (est.)`, used: 40, resetsAt: iso(R) }];
     gw.refreshes = [];
@@ -229,20 +229,37 @@ describe("每日时间点流程", () => {
     expect(gw.refreshes.some((r) => r.user === "acct-a" && r.provider === "workbuddy-ai")).toBe(true);
     const m = scheduler.state.marks[keyA];
     expect(m.status).toBe("scheduled");
-    expect(m.dueAt).toBe(iso(R + 30_000));
+    expect(m.dueAt).toBe(iso(R + 5_000));
     const { data } = await api("/api/state");
     const line = lineOf(data, "acct-a");
     expect(line.running).toBe(true);
     expect(line.text).toContain("窗口进行中");
     expect(line.text).toContain("已用 40%");
     expect(line.plan).toContain("将在");
+    expect(line.state).toBe("running");
+    expect(line.used).toBe(40);
   });
 
-  test("窗口结束、卡片消失 → resetsAt + 30 秒发送", async () => {
-    clock = L(2026, 12, 30, 10, 0, 0) + 30_000;
+  test("窗口结束、卡片消失 → resetsAt + 5 秒发送", async () => {
+    clock = L(2026, 12, 30, 10, 0, 0) + 5_000;
     gw.windows["acct-a"] = [];
     await scheduler.tick();
     expect(gw.requests.length).toBe(2);
+    expect(scheduler.state.marks[keyA].status).toBe("done");
+  });
+
+  test("新勾选的账号：只记下当前时间点，不补发", async () => {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ accounts: ["acct-a", "acct-b"] }) });
+    const before = gw.requests.length;
+    clock = L(2026, 12, 30, 12, 0, 0);
+    await scheduler.tick();
+    expect(gw.requests.length).toBe(before);
+    const m = scheduler.state.marks[`acct-b|${DS}`];
+    expect(m.slot).toBe("2026-12-30 08:00");
+    expect(m.status).toBe("idle");
+    expect(m.dueAt).toBeNull();
+    const { data } = await api("/api/state");
+    expect(lineOf(data, "acct-b").plan).toBe("下次 12/31 08:00");
     expect(scheduler.state.marks[keyA].status).toBe("done");
   });
 });
@@ -280,6 +297,7 @@ describe("429 与重试", () => {
     const line = lineOf(mid.data, "acct-b");
     expect(line.running).toBe(true);
     expect(line.refused).toBe(true);
+    expect(line.state).toBe("refused");
     expect(line.text).toContain("已用尽");
 
     // R2 + 3 秒、窗口结束 → 发送成功
@@ -364,11 +382,11 @@ describe("手动预热与账号勾选", () => {
     const before = gw.requests.length;
     const res = await api("/api/run", { method: "POST", body: "{}" });
     expect(res.status).toBe(200);
-    expect(res.data.results[0].note).toContain("窗口进行中");
+    expect(res.data.results[0].note).toBe("running");
     expect(gw.requests.length).toBe(before + 1);
     expect(scheduler.state.marks[key]).toEqual(beforeMarks);
     const { data } = await api("/api/state");
-    expect(data.runs[0].note).toBe("窗口进行中（手动）");
+    expect(data.runs[0].note).toBe("manual-running");
   });
 
   test("多模型：勾选两个模型后每个账号各两行", async () => {
@@ -380,5 +398,88 @@ describe("手动预热与账号勾选", () => {
     expect(acc.lines[0].running).toBe(true);
     expect(acc.lines[1].text).toBe("空闲");
     await api("/api/settings", { method: "PUT", body: JSON.stringify({ models: [DS] }) });
+  });
+});
+
+describe("暂停、单账号与改时间", () => {
+  const keyA = `acct-a|${DS}`;
+
+  test("enabled 校验：非布尔值 400", async () => {
+    const bad = await api("/api/settings", { method: "PUT", body: JSON.stringify({ enabled: "yes" }) });
+    expect(bad.status).toBe(400);
+    expect(bad.data.error).toContain("enabled");
+  });
+
+  test("暂停：到点也不发；恢复后补发一次", async () => {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ accounts: ["acct-a"], models: [DS], times: ["08:00"], enabled: true }) });
+    gw.windows["acct-a"] = [];
+    // 直接摆好「昨天 08:00 已处理」的状态
+    scheduler.state.marks[keyA] = { ...scheduler.state.marks[keyA], slot: "2027-01-01 08:00", dueAt: null, status: "done" };
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ enabled: false }) });
+    const before = gw.requests.length;
+    clock = L(2027, 1, 2, 8, 0, 5);
+    await scheduler.tick();
+    expect(gw.requests.length).toBe(before);
+    const paused = await api("/api/state");
+    expect(paused.data.status.enabled).toBe(false);
+    expect(paused.data.settings.enabled).toBe(false);
+    expect(scheduler.state.marks[keyA].slot).toBe("2027-01-01 08:00"); // 暂停时没处理时间点
+    // 恢复后补发（今天 08:00 已过、离下一个还远）
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ enabled: true }) });
+    await scheduler.tick();
+    expect(gw.requests.length).toBe(before + 1);
+    expect(scheduler.state.marks[keyA].status).toBe("done");
+  });
+
+  test("单账号立即预热：只给这个账号发", async () => {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ accounts: ["acct-a", "acct-b"], models: [DS] }) });
+    gw.windows["acct-a"] = [];
+    gw.windows["acct-b"] = [];
+    const before = gw.requests.length;
+    const res = await api("/api/run", { method: "POST", body: JSON.stringify({ account: "acct-b" }) });
+    expect(res.status).toBe(200);
+    expect(res.data.results.length).toBe(1);
+    expect(res.data.results[0].account).toBe("acct-b");
+    expect(gw.requests.length).toBe(before + 1);
+    expect(gw.requests[gw.requests.length - 1].account).toBe("acct-b");
+  });
+
+  test("改时间：对齐到当前时间点，不立即发送；到新时间点才发", async () => {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ accounts: ["acct-a"], models: [DS], times: ["08:00"] }) });
+    gw.windows["acct-a"] = [];
+    scheduler.state.marks[keyA] = { ...scheduler.state.marks[keyA], slot: "2027-01-02 08:00", dueAt: null, status: "done" };
+    clock = L(2027, 1, 3, 8, 30, 0);
+    const before = gw.requests.length;
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ times: ["09:00"] }) });
+    await scheduler.tick();
+    expect(gw.requests.length).toBe(before); // 不发
+    const mid = await api("/api/state");
+    expect(lineOf(mid.data, "acct-a").plan).toBe("下次 09:00");
+    expect(lineOf(mid.data, "acct-a").status).toBe("idle");
+    // 到 09:00 才发
+    clock = L(2027, 1, 3, 9, 0, 1);
+    await scheduler.tick();
+    expect(gw.requests.length).toBe(before + 1);
+    expect(scheduler.state.marks[keyA].status).toBe("done");
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ times: ["08:00"] }) });
+  });
+
+  test("nextWakeIn：有 dueAt 或下一个时间点更近时按它醒来；暂停时固定 30 秒", async () => {
+    const now = L(2027, 1, 4, 7, 59, 50);
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ accounts: ["acct-a"], models: [DS], times: ["08:00"], enabled: true }) });
+    scheduler.state.marks[keyA] = { ...scheduler.state.marks[keyA], dueAt: null };
+    // 下一个时间点 10 秒后 → 醒来间隔 ≈ 10.25 秒
+    const w1 = scheduler.nextWakeIn(now);
+    expect(w1).toBeGreaterThan(10_000);
+    expect(w1).toBeLessThan(11_000);
+    // dueAt 3 秒后 → 醒来间隔 ≈ 3.25 秒
+    scheduler.state.marks[keyA] = { ...scheduler.state.marks[keyA], dueAt: iso(now + 3000) };
+    const w2 = scheduler.nextWakeIn(now);
+    expect(w2).toBeGreaterThan(3000);
+    expect(w2).toBeLessThan(4000);
+    // 暂停时固定 30 秒
+    scheduler.state.settings.enabled = false;
+    expect(scheduler.nextWakeIn(now)).toBe(30_000);
+    scheduler.state.settings.enabled = true;
   });
 });

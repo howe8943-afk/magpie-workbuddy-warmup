@@ -156,7 +156,9 @@ export async function startService({ port, dir, scheduler, uiDir }) {
         return json({ ok: true, settings }, 200, origin);
       }
       if (method === "POST" && path === "/api/run") {
-        const results = await scheduler.runNow();
+        const body = await readBody(req);
+        const account = typeof body.account === "string" && body.account.trim() ? body.account.trim() : null;
+        const results = await scheduler.runNow(account ? { accounts: [account] } : {});
         return json({ ok: results.every((r) => r.ok), results }, 200, origin);
       }
       return json({ error: "接口不存在" }, 404, origin);

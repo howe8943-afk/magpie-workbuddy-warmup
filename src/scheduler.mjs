@@ -9,6 +9,7 @@ import {
   keyOf,
   stepKey,
   applyResult,
+  reanchorMarks,
   matchWindow,
   latestSlot,
   nextSlot,
@@ -85,8 +86,26 @@ export class Scheduler {
           this.lastError = String(e?.message || e);
           this.log("tick 出错", this.lastError);
         })
-        .finally(() => this.arm(this.tickMs));
+        .finally(() => this.arm(this.nextWakeIn(this.now())));
     }, Math.max(200, ms));
+  }
+
+  /**
+   * 下一次醒来的间隔：平时 tickMs（30 秒）；有 dueAt 或下一个时间点更近时按它来，
+   * 这样到点发送误差只有几百毫秒，窗口不会一天天往后漂。
+   */
+  nextWakeIn(now) {
+    let wake = this.tickMs;
+    const s = this.state?.settings;
+    if (s && s.enabled !== false) {
+      const next = nextSlot(s.times, now);
+      if (next !== null) wake = Math.min(wake, next - now + 250);
+      for (const k of this.keys()) {
+        const t = parseTime(this.marksOf(k.key).dueAt);
+        if (t !== null) wake = Math.min(wake, t - now + 250);
+      }
+    }
+    return Math.max(200, wake);
   }
 
   /** 立即跑一次（不等定时器） */
@@ -129,6 +148,11 @@ export class Scheduler {
       const now = this.now();
       this.lastTickAt = new Date(now).toISOString();
       const s = this.state.settings;
+      if (s.enabled === false) {
+        // 暂停：只读额度给页面看，不刷新、不发送
+        await this.readQuotas();
+        return;
+      }
       const slot = latestSlot(s.times, now);
       const next = nextSlot(s.times, now);
       const keys = this.keys();
@@ -209,7 +233,21 @@ export class Scheduler {
 
   updateSettings(patch) {
     const s = { ...this.state.settings };
-    if (patch.times !== undefined) s.times = parseTimes(patch.times);
+    if (patch.enabled !== undefined) {
+      if (typeof patch.enabled !== "boolean") throw new Error("enabled 应为布尔值");
+      s.enabled = patch.enabled;
+    }
+    if (patch.times !== undefined) {
+      const times = parseTimes(patch.times);
+      if (JSON.stringify(times) !== JSON.stringify(s.times)) {
+        // 改了时间：把已有的进度对齐到当前时间点，不补发（等下一个时间点）
+        const now = this.now();
+        for (const [key, m] of Object.entries(this.state.marks)) {
+          this.state.marks[key] = reanchorMarks(m, times, now);
+        }
+      }
+      s.times = times;
+    }
     if (patch.models !== undefined) {
       if (!Array.isArray(patch.models)) throw new Error("models 应为数组");
       const ids = new Set(MODELS.map((m) => m.id));
@@ -240,15 +278,21 @@ export class Scheduler {
   }
 
   /**
-   * 立即预热：给勾选的每个账号 × 模型各发一条。
+   * 立即预热：给指定账号（默认勾选的账号）× 勾选的模型各发一条。
    * 窗口正在计时的账号只发、不改计划（免得把「等窗口结束再发」的那次取消掉）。
+   * @param {object} [opts]
+   * @param {string[]} [opts.accounts] 只给这些账号发（单个账号行上的「立即」按钮用）
    */
-  async runNow() {
+  async runNow({ accounts } = {}) {
     await this.readQuotas();
     const now = this.now();
     const results = [];
-    const keys = this.keys();
-    if (!keys.length) throw new Error("还没有勾选账号或模型");
+    const s = this.state.settings;
+    if (!s.models.length) throw new Error("还没有勾选模型");
+    const accs = Array.isArray(accounts) && accounts.length ? [...new Set(accounts.map((a) => String(a ?? "").trim()).filter(Boolean))] : s.accounts;
+    const keys = [];
+    for (const account of accs) for (const model of s.models) keys.push({ account, model, key: keyOf(account, model) });
+    if (!keys.length) throw new Error("还没有勾选账号");
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (i > 0) await sleep(SEND_GAP_MS);
@@ -264,10 +308,10 @@ export class Scheduler {
           status: r.status ?? null,
           error: r.ok ? null : r.error,
           ms: r.ms ?? null,
-          note: "窗口进行中（手动）",
+          note: "manual-running",
         });
         this.dirty = true;
-        results.push({ account: k.account, model: k.model, ok: !!r.ok, status: r.status ?? null, error: r.ok ? null : r.error, note: "窗口进行中，仅发送" });
+        results.push({ account: k.account, model: k.model, ok: !!r.ok, status: r.status ?? null, error: r.ok ? null : r.error, note: "running" });
       } else {
         const r = await this.sendOne(k);
         results.push({ account: k.account, model: k.model, ok: !!r.ok, status: r.status ?? null, error: r.ok ? null : r.error });
@@ -310,6 +354,11 @@ export class Scheduler {
           resetsAt: card?.resetsAt ?? null,
           dueAt: marks.dueAt,
           status: marks.status,
+          // 结构化字段：页面按界面语言自己拼文字（text/plan 是中文，给 API 用）
+          state: running ? (card.refused ? "refused" : "running") : "idle",
+          used: running && card.used !== null ? Math.round(card.used) : null,
+          doneAt: marks.doneAt ?? null,
+          error: marks.error ?? null,
         };
       });
       return { user, checked: s.accounts.includes(user), lines };
@@ -323,6 +372,7 @@ export class Scheduler {
       status: {
         running: this.running,
         busy: this.busy,
+        enabled: s.enabled !== false,
         lastTickAt: this.lastTickAt,
         lastError: this.lastError,
         nextSlotAt: next ? new Date(next).toISOString() : null,

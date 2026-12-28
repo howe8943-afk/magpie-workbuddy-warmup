@@ -11,6 +11,7 @@ import {
   newMarks,
   nextSlot,
   parseTimes,
+  reanchorMarks,
   slotIdAt,
   stepKey,
   windowBaseOf,
@@ -25,6 +26,8 @@ const KIMI = "kimi-k3.2-flash";
 const estCard = (resetsAt, used = 48) => ({ name: `${DS} tokens (est.)`, used, resetsAt: iso(resetsAt) });
 const refusedCard = (resetsAt) => ({ name: `${DS} tokens`, used: 100, resetsAt: iso(resetsAt), refused: true });
 const kimiCard = (resetsAt, used = 30) => ({ name: `${KIMI} tokens (est.)`, used, resetsAt: iso(resetsAt) });
+// 已经处理过昨天 08:00 时间点的 marks（模拟一直在跑的账号）
+const before = () => ({ ...newMarks(), slot: "2026-12-28 08:00" });
 
 describe("时间解析", () => {
   test("parseTimes", () => {
@@ -37,10 +40,13 @@ describe("时间解析", () => {
     expect(() => parseTimes("abc")).toThrow();
   });
 
-  test("模型列表", () => {
+  test("模型列表与默认设置", () => {
     expect(MODELS.map((m) => m.id)).toEqual([DS, KIMI]);
     expect(MODELS[0].spanHours).toBe(24);
     expect(MODELS[1].spanHours).toBe(5);
+    expect(DEFAULT_SETTINGS.enabled).toBe(true);
+    expect(DEFAULT_SETTINGS.resetGraceSeconds).toBe(5);
+    expect(DEFAULT_SETTINGS.refusedGraceSeconds).toBe(3);
   });
 });
 
@@ -110,25 +116,25 @@ describe("stepKey：到点发送", () => {
   const next = nextSlot(["08:00"], now);
 
   test("到点、窗口空闲 → 现在发", () => {
-    const step = stepKey({ model: DS, marks: newMarks(), windows: [], now, slot, next, settings: S });
+    const step = stepKey({ model: DS, marks: before(), windows: [], now, slot, next, settings: S });
     expect(step.send).toBe(true);
     expect(step.marks.slot).toBe("2026-12-29 08:00");
     expect(step.marks.status).toBe("due");
     expect(step.marks.dueAt).toBe(iso(now));
   });
 
-  test("到点、窗口还在计时（est.）→ 等窗口结束后 30 秒再发", () => {
+  test("到点、窗口还在计时（est.）→ 等窗口结束后 5 秒再发", () => {
     const R = L(2026, 12, 29, 20, 47, 13);
-    const step = stepKey({ model: DS, marks: newMarks(), windows: [estCard(R, 67)], now, slot, next, settings: S });
+    const step = stepKey({ model: DS, marks: before(), windows: [estCard(R, 67)], now, slot, next, settings: S });
     expect(step.send).toBe(false);
     expect(step.running).toBe(true);
     expect(step.marks.status).toBe("scheduled");
-    expect(step.marks.dueAt).toBe(iso(R + 30_000));
+    expect(step.marks.dueAt).toBe(iso(R + 5_000));
   });
 
   test("到点、窗口已被 429 拒绝（厂商精确重置点）→ 重置后 3 秒发", () => {
     const R = L(2026, 12, 29, 21, 52, 39);
-    const step = stepKey({ model: DS, marks: newMarks(), windows: [refusedCard(R)], now, slot, next, settings: S });
+    const step = stepKey({ model: DS, marks: before(), windows: [refusedCard(R)], now, slot, next, settings: S });
     expect(step.send).toBe(false);
     expect(step.marks.status).toBe("scheduled");
     expect(step.marks.dueAt).toBe(iso(R + 3_000));
@@ -141,11 +147,23 @@ describe("stepKey：到点发送", () => {
     expect(step.marks.status).toBe("done");
   });
 
+  test("第一次处理时间点（刚勾选账号）：只记下时间点，不补发", () => {
+    const step = stepKey({ model: DS, marks: newMarks(), windows: [], now, slot, next, settings: S });
+    expect(step.send).toBe(false);
+    expect(step.marks.slot).toBe("2026-12-29 08:00");
+    expect(step.marks.dueAt).toBeNull();
+    expect(step.marks.status).toBe("idle");
+    // 窗口在计时也一样：不排发送
+    const step2 = stepKey({ model: DS, marks: newMarks(), windows: [estCard(now + 3600_000)], now, slot, next, settings: S });
+    expect(step2.send).toBe(false);
+    expect(step2.marks.dueAt).toBeNull();
+  });
+
   test("下一个时间点不到 10 分钟：不补发，等下一个", () => {
     const t = L(2026, 12, 29, 7, 59);
     const s1 = latestSlot(["08:00"], t); // 昨天 08:00
     const n1 = nextSlot(["08:00"], t); // 今天 08:00，1 分钟后
-    const step = stepKey({ model: DS, marks: newMarks(), windows: [], now: t, slot: s1, next: n1, settings: S });
+    const step = stepKey({ model: DS, marks: before(), windows: [], now: t, slot: s1, next: n1, settings: S });
     expect(step.send).toBe(false);
     expect(step.marks.slot).toBe("2026-12-28 08:00");
     expect(step.marks.dueAt).toBeNull();
@@ -158,11 +176,11 @@ describe("stepKey：到点发送", () => {
     expect(step2.marks.slot).toBe("2026-12-29 08:00");
   });
 
-  test("过了很久才打开（补发）：今天的时间点已过且离下一个还远 → 立刻发", () => {
+  test("magpie 关着错过了时间点（补发）：今天的时间点已过且离下一个还远 → 立刻发", () => {
     const t = L(2026, 12, 29, 19, 0);
     const s1 = latestSlot(["08:00"], t); // 今天 08:00
     const n1 = nextSlot(["08:00"], t); // 明天 08:00
-    const step = stepKey({ model: DS, marks: newMarks(), windows: [], now: t, slot: s1, next: n1, settings: S });
+    const step = stepKey({ model: DS, marks: before(), windows: [], now: t, slot: s1, next: n1, settings: S });
     expect(step.send).toBe(true);
   });
 
@@ -173,10 +191,22 @@ describe("stepKey：到点发送", () => {
     expect(step.marks.slot).toBeNull();
   });
 
+  test("没设时间点：残留的到期/重试计划会被清掉，不发；done 保持", () => {
+    const marks = { ...newMarks(), slot: "2026-12-28 08:00", dueAt: iso(now - 1000), status: "scheduled" };
+    const step = stepKey({ model: DS, marks, windows: [], now, slot: null, next: null, settings: S });
+    expect(step.send).toBe(false);
+    expect(step.marks.dueAt).toBeNull();
+    expect(step.marks.status).toBe("idle");
+    const done = { ...newMarks(), slot: "2026-12-28 08:00", status: "done", doneAt: iso(now - 5000) };
+    const step2 = stepKey({ model: DS, marks: done, windows: [], now, slot: null, next: null, settings: S });
+    expect(step2.send).toBe(false);
+    expect(step2.marks.status).toBe("done");
+  });
+
   test("dueAt 到点、窗口空闲 → 发", () => {
     const R = L(2026, 12, 29, 20, 47, 13);
-    const marks = { ...newMarks(), slot: "2026-12-29 08:00", dueAt: iso(R + 30_000), status: "scheduled" };
-    const step = stepKey({ model: DS, marks, windows: [], now: R + 30_000, slot, next, settings: S });
+    const marks = { ...newMarks(), slot: "2026-12-29 08:00", dueAt: iso(R + 5_000), status: "scheduled" };
+    const step = stepKey({ model: DS, marks, windows: [], now: R + 5_000, slot, next, settings: S });
     expect(step.send).toBe(true);
   });
 
@@ -189,14 +219,51 @@ describe("stepKey：到点发送", () => {
     const step = stepKey({ model: DS, marks, windows: [estCard(R2, 50)], now: now2, slot: slot2, next: next2, settings: S });
     expect(step.send).toBe(false);
     expect(step.marks.status).toBe("scheduled");
-    expect(step.marks.dueAt).toBe(iso(R2 + 30_000));
+    expect(step.marks.dueAt).toBe(iso(R2 + 5_000));
   });
 
   test("kimi 窗口也走同一套", () => {
     const R = L(2026, 12, 29, 13, 0, 0);
-    const step = stepKey({ model: KIMI, marks: newMarks(), windows: [kimiCard(R)], now, slot, next, settings: S });
+    const step = stepKey({ model: KIMI, marks: before(), windows: [kimiCard(R)], now, slot, next, settings: S });
     expect(step.running).toBe(true);
-    expect(step.marks.dueAt).toBe(iso(R + 30_000));
+    expect(step.marks.dueAt).toBe(iso(R + 5_000));
+  });
+});
+
+describe("reanchorMarks：改时间后对齐", () => {
+  const t0830 = L(2026, 12, 29, 8, 30);
+
+  test("08:00 改成 09:00：不补发，等 09:00", () => {
+    const old = { ...newMarks(), slot: "2026-12-29 08:00", status: "done", doneAt: iso(L(2026, 12, 29, 8, 0, 5)) };
+    const m = reanchorMarks(old, ["09:00"], t0830);
+    expect(m.slot).toBe("2026-12-28 09:00"); // 当前最近的时间点是昨天 09:00
+    expect(m.dueAt).toBeNull();
+    expect(m.status).toBe("idle");
+    expect(m.doneAt).toBe(old.doneAt);
+
+    // 下一次 tick 不会发
+    const slot = latestSlot(["09:00"], t0830);
+    const step = stepKey({ model: DS, marks: m, windows: [], now: t0830, slot, next: nextSlot(["09:00"], t0830), settings: S });
+    expect(step.send).toBe(false);
+
+    // 到 09:00 才发
+    const t0900 = L(2026, 12, 29, 9, 0, 1);
+    const step2 = stepKey({ model: DS, marks: step.marks, windows: [], now: t0900, slot: latestSlot(["09:00"], t0900), next: nextSlot(["09:00"], t0900), settings: S });
+    expect(step2.send).toBe(true);
+  });
+
+  test("清空时间：slot 置空，什么都不做；之后重新加时间也不立即发", () => {
+    const old = { ...newMarks(), slot: "2026-12-29 08:00", status: "done", doneAt: iso(t0830) };
+    const cleared = reanchorMarks(old, [], t0830);
+    expect(cleared.slot).toBeNull();
+    const t0900 = L(2026, 12, 29, 9, 0, 1);
+    const step = stepKey({ model: DS, marks: cleared, windows: [], now: t0900, slot: null, next: null, settings: S });
+    expect(step.send).toBe(false);
+    // 重新加了 08:00（今天 08:00 已过）：第一次处理 → 只记下时间点
+    const added = latestSlot(["08:00"], t0900);
+    const step2 = stepKey({ model: DS, marks: step.marks, windows: [], now: t0900, slot: added, next: nextSlot(["08:00"], t0900), settings: S });
+    expect(step2.send).toBe(false);
+    expect(step2.marks.slot).toBe("2026-12-29 08:00");
   });
 });
 

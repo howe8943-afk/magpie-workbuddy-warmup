@@ -45,6 +45,7 @@ h2 { font-size: 13px; font-weight: 600; margin: 0; }
 body.dark .btn.primary { color: #16161a; }
 .btn.primary:hover { filter: brightness(1.06); }
 .btn:disabled { opacity: 0.5; cursor: default; }
+.btn.small { height: 24px; padding: 0 9px; font-size: 11px; }
 
 /* 设置行：左边标签，右边内容 */
 .row { display: flex; gap: 14px; padding: 8px 0; border-top: 1px solid var(--line-2); }
@@ -70,6 +71,7 @@ body.dark .btn.primary { color: #16161a; }
 .acc-check { display: flex; align-items: flex-start; padding-top: 2px; }
 .acc-check input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
 .acc-main { flex: 1; min-width: 0; }
+.acc-side { flex: none; display: flex; align-items: flex-start; padding-top: 1px; }
 .acc-name { font-weight: 600; word-break: break-all; }
 .acc:not(.on) .acc-name { color: var(--fg-2); font-weight: 500; }
 .line { color: var(--fg-2); font-size: 12px; margin-top: 1px; font-variant-numeric: tabular-nums; }
@@ -79,6 +81,7 @@ body.dark .btn.primary { color: #16161a; }
 .plan { color: var(--muted); }
 
 .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.actions .check { margin-right: 0; }
 .msg { font-size: 12px; }
 .msg.ok { color: var(--green); }
 .msg.err { color: var(--red); }

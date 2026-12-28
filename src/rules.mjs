@@ -4,6 +4,7 @@
 // 思路（简单版）：
 //   每天到了你选的时间点（本机时间），给每个勾选的账号 × 勾选的模型发一条 hi，
 //   把 WorkBuddy 免费模型的 token 窗口开起来。
+//   - 第一次勾选账号：只记下当前时间点，不补发，等下一个时间点（想马上发用「立即预热」）；
 //   - 如果到点时这个窗口还在计时（还没结束），就等它结束后再发，别浪费这次发送；
 //   - 发出去被 429 拒绝（窗口其实还没结束）→ 等被拒卡片给出的厂商重置点再发；
 //   - 发送失败 → 隔一会儿重试，最多几次。
@@ -31,10 +32,11 @@ export const MODEL_ALIASES = {
 };
 
 export const DEFAULT_SETTINGS = {
+  enabled: true, // 自动预热总开关；关掉后只读额度、不发送
   times: ["08:00"], // 本机时间的每日预热时间点，HH:MM
   models: ["deepseek-v4.1-flash"], // 勾选的模型
   accounts: [], // 勾选的账号（额度卡片里的 user）
-  resetGraceSeconds: 30, // 估算卡片（est.）结束之后多等多久
+  resetGraceSeconds: 5, // 估算卡片（est.）结束之后多等多久
   refusedGraceSeconds: 3, // 被拒卡片（厂商精确重置点）之后多等多久
   maxTries: 4, // 一个时间点最多尝试发几次
   retrySeconds: 60, // 发送失败后多久重试
@@ -220,6 +222,22 @@ export function stepKey({ model, marks, windows, now, slot, next, settings }) {
     m.status = "scheduled";
   };
 
+  // 没设任何时间点：不自动发送；把残留的到期/重试计划清掉
+  if (!slot) {
+    m.dueAt = null;
+    if (m.status !== "done" && m.status !== "idle") m.status = "idle";
+    return { marks: m, send: false, running, card };
+  }
+
+  // 第一次处理这个账号+模型（从没处理过任何时间点）：只记下当前时间点，不补发，
+  // 等下一个时间点。不然刚勾上账号就会立刻发一条，和「选几点就几点发」的预期不符。
+  if (slot && m.slot === null) {
+    m.slot = slot.id;
+    m.dueAt = null;
+    m.status = "idle";
+    return { marks: m, send: false, running, card };
+  }
+
   // 新的每日时间点
   if (slot && m.slot !== slot.id) {
     m.slot = slot.id;
@@ -246,6 +264,21 @@ export function stepKey({ model, marks, windows, now, slot, next, settings }) {
     }
   }
   return { marks: m, send, running, card };
+}
+
+/**
+ * 改了预热时间之后：把 marks 对齐到当前时间点（不补发，等下一个时间点）。
+ * 不这么做的话，把 08:00 改成 09:00 会被当成「昨天 09:00 那个时间点没处理」而立刻发一条。
+ */
+export function reanchorMarks(marks, times, nowMs) {
+  const slot = latestSlot(times, nowMs);
+  const m = { ...newMarks(), ...(marks || {}) };
+  m.slot = slot ? slot.id : null;
+  m.dueAt = null;
+  m.status = "idle";
+  m.tries = 0;
+  m.error = null;
+  return m;
 }
 
 /**

@@ -12,55 +12,59 @@
     <header class="top">
       <div class="brand">
         <img class="logo" src="icon.svg" alt="">
-        <h1>WorkBuddy 预热</h1>
+        <h1 data-i18n="title">WorkBuddy 预热</h1>
       </div>
       <div class="status" id="status">加载中…</div>
-      <button id="refresh" class="btn" type="button">刷新</button>
+      <button id="refresh" class="btn" type="button" data-i18n="refresh">刷新</button>
     </header>
 
     <div id="banner" class="banner" hidden></div>
 
     <section class="card">
       <div class="row">
-        <div class="label">预热时间</div>
+        <div class="label" data-i18n="label_times">预热时间</div>
         <div class="body">
           <div class="chips" id="timeChips"></div>
           <form id="timeForm" class="inline">
-            <input type="time" id="timeInput" value="08:00" step="60" aria-label="添加预热时间">
-            <button class="btn" type="submit">添加时间</button>
+            <input type="time" id="timeInput" value="08:00" step="60">
+            <button class="btn" type="submit" data-i18n="add_time">添加时间</button>
           </form>
-          <div class="hint">按这台电脑的本地时间。到点时如果窗口还在计时，会等它结束后立刻开下一个。</div>
+          <div class="hint" data-i18n="time_hint">按这台电脑的本地时间。到点时如果窗口还在计时，会等它结束后立刻开下一个。</div>
         </div>
       </div>
       <div class="row">
-        <div class="label">模型</div>
+        <div class="label" data-i18n="label_models">模型</div>
         <div class="body" id="modelChecks"></div>
       </div>
     </section>
 
     <section class="card">
       <div class="card-head">
-        <h2>账号</h2>
+        <h2 data-i18n="label_accounts">账号</h2>
         <span class="hint" id="checkedCount"></span>
         <span class="sp"></span>
-        <button class="btn" id="allOn" type="button">全选</button>
-        <button class="btn" id="allOff" type="button">全不选</button>
+        <button class="btn" id="allOn" type="button" data-i18n="all_on">全选</button>
+        <button class="btn" id="allOff" type="button" data-i18n="all_off">全不选</button>
       </div>
-      <div id="accounts" class="accounts"><div class="empty">加载中…</div></div>
+      <div id="accounts" class="accounts"><div class="empty" data-i18n="loading">加载中…</div></div>
     </section>
 
     <section class="card">
       <div class="actions">
+        <label class="check" id="enabledLabel">
+          <input type="checkbox" id="enabled">
+          <span data-i18n="auto_warmup">自动预热</span>
+        </label>
         <button class="btn primary" id="runNow" type="button">立即预热</button>
-        <span class="hint">给勾选的账号各发一条 hi（真实请求，AI 版倍率 x0.00 不扣积分）</span>
+        <span class="hint" data-i18n="run_hint">给勾选的账号各发一条 hi（真实请求，AI 版倍率 x0.00 不扣积分）</span>
         <span class="sp"></span>
         <span id="savedMsg" class="msg" hidden></span>
       </div>
     </section>
 
     <section class="card">
-      <div class="card-head"><h2>发送记录</h2></div>
-      <div id="runs" class="runs"><div class="empty">暂无</div></div>
+      <div class="card-head"><h2 data-i18n="label_runs">发送记录</h2></div>
+      <div id="runs" class="runs"><div class="empty" data-i18n="loading">加载中…</div></div>
     </section>
   </div>
 </div>

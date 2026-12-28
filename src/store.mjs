@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join, isAbsolute } from "node:path";
 import { DEFAULT_SETTINGS, MODELS, parseTimes } from "./rules.mjs";
 
-const STATE_VERSION = 2;
+const STATE_VERSION = 3;
 const MAX_RUNS = 100;
 
 export function dataDir(env = process.env) {
@@ -34,9 +34,12 @@ export function defaultState() {
 
 function normalizeState(raw) {
   const base = defaultState();
-  if (!raw || typeof raw !== "object" || raw.version !== STATE_VERSION) return base;
+  if (!raw || typeof raw !== "object") return base;
+  // v2 是上一版（没有 enabled 开关、默认宽限 30 秒）；v1 的任务式状态不再兼容
+  if (raw.version !== 2 && raw.version !== STATE_VERSION) return base;
   const settings = { ...base.settings };
   const rs = raw.settings && typeof raw.settings === "object" ? raw.settings : {};
+  if (typeof rs.enabled === "boolean") settings.enabled = rs.enabled;
   try {
     if (rs.times !== undefined) settings.times = parseTimes(rs.times);
   } catch {}
@@ -49,6 +52,10 @@ function normalizeState(raw) {
   }
   for (const k of ["resetGraceSeconds", "refusedGraceSeconds", "maxTries", "retrySeconds"]) {
     if (Number.isFinite(rs[k])) settings[k] = rs[k];
+  }
+  if (raw.version === 2 && settings.resetGraceSeconds === 30) {
+    // v2 → v3：30 秒是旧版默认宽限，改成新的 5 秒（窗口每天少往后漂一点）
+    settings.resetGraceSeconds = 5;
   }
   const marks = raw.marks && typeof raw.marks === "object" && !Array.isArray(raw.marks) ? raw.marks : {};
   const runs = Array.isArray(raw.runs) ? raw.runs.slice(-MAX_RUNS) : [];
