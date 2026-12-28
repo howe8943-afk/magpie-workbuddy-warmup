@@ -92,8 +92,10 @@ A magpie page plugin that keeps WorkBuddy's free-model token windows open: every
 ## 开发
 
 ```bash
-bun test          # 52 个测试：规则 + 状态迁移 + 假网关集成（tests/*.test.mjs）
+bun test          # 55 个测试：规则 + 状态迁移 + 假网关集成 + 页面静态检查（tests/*.test.mjs）
 ```
+
+带路页 `page/index.html` 里必须保留 `<script src="_magpie/bridge.js"></script>`（在 `boot.js` 之前）：magpie 的插件页面要在 10 秒内通过它向 magpie 说 hello，不然 magpie 会显示「此页面已停止工作 / 页面没有响应」把这一页换掉；`boot.js` 也靠它拿主题、界面语言和端口。
 
 文件结构：
 
@@ -104,7 +106,7 @@ src/scheduler.mjs    调度器：定时 tick（按到期时间精确醒来）、
 src/gateway.mjs      网关调用：读额度、刷新卡片、发 hi
 src/store.mjs        state.json 原子读写、token
 src/server.mjs       本地 HTTP 服务：页面 + JSON API（token / Host / Origin 校验）
-page/                带路页（整页跳转到本地服务；magpie web 时走 magpie.service）
+page/                带路页（加载 magpie 的桥说 hello，再整页跳转到本地服务；magpie web 时走 magpie.service）
 ui/                  状态页面（原生 DOM，无依赖，中/英文跟随 magpie）
 ```
 

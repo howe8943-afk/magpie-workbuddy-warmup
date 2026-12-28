@@ -34,6 +34,10 @@
   <div class="spinner" aria-hidden="true"></div>
   <p>正在连接本机的 WorkBuddy 预热服务…</p>
 </div>
+<!-- magpie 的桥：页面加载后必须由它向 magpie 说 hello（10 秒内），
+     不然 magpie 会判定「页面没有响应 / 已停止工作」把这一页换掉。
+     boot.js 也要靠它拿主题、界面语言和插件选项里的端口。 -->
+<script src="_magpie/bridge.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>
