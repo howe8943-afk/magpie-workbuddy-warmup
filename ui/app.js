@@ -139,7 +139,7 @@
 
   const el = {
     status: $("status"), banner: $("banner"),
-    timeChips: $("timeChips"), timeForm: $("timeForm"), timeInput: $("timeInput"),
+    timeChips: $("timeChips"), timeForm: $("timeForm"), timeInput: $("timeInput"), timeAdd: $("timeAdd"),
     modelChecks: $("modelChecks"),
     accounts: $("accounts"), checkedCount: $("checkedCount"), allOn: $("allOn"), allOff: $("allOff"),
     enabled: $("enabled"),
@@ -462,12 +462,19 @@
 
   el.refresh.addEventListener("click", () => { refresh(); });
 
-  el.timeForm.addEventListener("submit", (ev) => {
-    ev.preventDefault();
+  // 添加时间：按钮走 click、输入框里按回车也行。不用表单提交——magpie 的页面
+  // iframe 是 sandbox="allow-scripts"，没有 allow-forms，submit 会被浏览器拦掉。
+  const addTimeFromInput = () => {
     const tm = (el.timeInput.value || "").trim();
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(tm)) { setBanner(t("error_time_fmt"), true); return; }
     setBanner("");
     addTime(tm);
+  };
+  el.timeAdd.addEventListener("click", addTimeFromInput);
+  el.timeInput.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    addTimeFromInput();
   });
 
   el.allOn.addEventListener("click", () => setAllAccounts(true));

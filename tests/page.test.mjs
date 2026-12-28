@@ -36,4 +36,10 @@ describe("状态页 ui/index.html", () => {
     expect(own).toContain("app.js");
     for (const u of own) expect(existsSync(join(ROOT, "ui", u))).toBe(true);
   });
+
+  test("没有表单提交：magpie 的页面 iframe 是 sandbox=\"allow-scripts\"，没有 allow-forms，submit 会被拦掉", () => {
+    const noComments = html.replace(/<!--[\s\S]*?-->/g, "");
+    expect(noComments).not.toMatch(/<form[\s>]/i);
+    expect(noComments).not.toMatch(/type\s*=\s*["']?submit/i);
+  });
 });

@@ -92,10 +92,12 @@ A magpie page plugin that keeps WorkBuddy's free-model token windows open: every
 ## 开发
 
 ```bash
-bun test          # 55 个测试：规则 + 状态迁移 + 假网关集成 + 页面静态检查（tests/*.test.mjs）
+bun test          # 56 个测试：规则 + 状态迁移 + 假网关集成 + 页面静态检查（tests/*.test.mjs）
 ```
 
 带路页 `page/index.html` 里必须保留 `<script src="_magpie/bridge.js"></script>`（在 `boot.js` 之前）：magpie 的插件页面要在 10 秒内通过它向 magpie 说 hello，不然 magpie 会显示「此页面已停止工作 / 页面没有响应」把这一页换掉；`boot.js` 也靠它拿主题、界面语言和端口。
+
+状态页 `ui/` 跑在 magpie 的沙箱 iframe 里（`sandbox="allow-scripts"`）：没有表单提交（没有 `allow-forms`）、没有 `localStorage`、没有 `alert`/`confirm`。按钮一律用 `type="button"` 加 click 处理，不要用 `<form>` 和 `type="submit"`，否则在 magpie 里点了没反应。
 
 文件结构：
 

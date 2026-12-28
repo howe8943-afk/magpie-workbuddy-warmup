@@ -25,10 +25,13 @@
         <div class="label" data-i18n="label_times">预热时间</div>
         <div class="body">
           <div class="chips" id="timeChips"></div>
-          <form id="timeForm" class="inline">
+          <!-- 不能用 form 提交：magpie 的页面 iframe 是 sandbox="allow-scripts"，
+               没有 allow-forms，表单提交会被浏览器拦掉，点了没反应。
+               按钮用 type="button" 走 click，回车在输入框上单独处理。 -->
+          <div id="timeForm" class="inline">
             <input type="time" id="timeInput" value="08:00" step="60">
-            <button class="btn" type="submit" data-i18n="add_time">添加时间</button>
-          </form>
+            <button class="btn" id="timeAdd" type="button" data-i18n="add_time">添加时间</button>
+          </div>
           <div class="hint" data-i18n="time_hint">按这台电脑的本地时间。到点时如果窗口还在计时，会等它结束后立刻开下一个。</div>
         </div>
       </div>
